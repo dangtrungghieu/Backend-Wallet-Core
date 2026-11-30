@@ -6,6 +6,7 @@ import com.company.wallet.exception.WalletInactiveException;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.Objects;
 
 public class Wallet {
     private final String walletId;
@@ -33,6 +34,30 @@ public class Wallet {
         this.balance = new Money(BigDecimal.ZERO, currency.trim().toUpperCase());
         this.status = WalletStatus.ACTIVE;
         this.createdAt = LocalDateTime.now();
+    }
+
+    private Wallet(
+            String walletId,
+            String customerId,
+            Money balance,
+            WalletStatus status,
+            LocalDateTime createdAt
+    ) {
+        this.walletId = Objects.requireNonNull(walletId);
+        this.customerId = Objects.requireNonNull(customerId);
+        this.balance = Objects.requireNonNull(balance);
+        this.status = Objects.requireNonNull(status);
+        this.createdAt = Objects.requireNonNull(createdAt);
+    }
+
+    public static Wallet restore(
+            String walletId,
+            String customerId,
+            Money balance,
+            WalletStatus status,
+            LocalDateTime createdAt
+    ) {
+        return new Wallet(walletId, customerId, balance, status, createdAt);
     }
 
     public String getWalletId() {

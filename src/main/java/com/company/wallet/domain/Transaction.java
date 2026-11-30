@@ -24,7 +24,21 @@ public final class Transaction {
             TransactionStatus status,
             String failureReason
     ){
-        this.transactionId = UUID.randomUUID().toString();
+        this(UUID.randomUUID().toString(), sourceWalletId, destinationWalletId, amount,
+                transactionType, status, failureReason, LocalDateTime.now());
+    }
+
+    private Transaction(
+            String transactionId,
+            String sourceWalletId,
+            String destinationWalletId,
+            Money amount,
+            TransactionType transactionType,
+            TransactionStatus status,
+            String failureReason,
+            LocalDateTime createdAt
+    ) {
+        this.transactionId = Objects.requireNonNull(transactionId);
         this.sourceWalletId = sourceWalletId;
         this.destinationWalletId = destinationWalletId;
         this.amount = Objects.requireNonNull(amount,"Số tiền không được NULL!");
@@ -34,7 +48,21 @@ public final class Transaction {
             throw new IllegalArgumentException("Thiếu lý do thất bại!");
         }
         this.failureReason = status == TransactionStatus.SUCCESS ? null : failureReason;
-        this.createdAt = LocalDateTime.now();
+        this.createdAt = Objects.requireNonNull(createdAt);
+    }
+
+    public static Transaction restore(
+            String transactionId,
+            String sourceWalletId,
+            String destinationWalletId,
+            Money amount,
+            TransactionType type,
+            TransactionStatus status,
+            String failureReason,
+            LocalDateTime createdAt
+    ) {
+        return new Transaction(transactionId, sourceWalletId, destinationWalletId, amount,
+                type, status, failureReason, createdAt);
     }
 
     public String getTransactionId() {

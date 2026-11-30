@@ -1,132 +1,151 @@
-# Backend Wallet Core
+# Wallet Core
 
-Backend core xử lý ví điện tử bằng Java thuần, cung cấp các nghiệp vụ tạo ví, nạp tiền, rút tiền, chuyển tiền, kiểm tra số dư và truy vấn lịch sử giao dịch. Dữ liệu được lưu trong bộ nhớ và triển khai theo mô hình phân tách domain, repository và service.
+A REST API for managing digital wallets and transfers, built with Java 17 and Spring Boot. The project demonstrates a layered backend design, domain-focused business rules, persistence through Spring Data JPA, and automated unit and integration tests.
 
-## Công nghệ
+## 1. Project Overview & Key Business Rules
 
-- Java 21
-- Maven
-- JUnit 5.14.4
-- Maven Surefire 3.2.5
+The API supports wallet creation, balance lookup, deposits, withdrawals, transfers, and transaction history.
 
-## Tính năng
+- Monetary values use `BigDecimal` and are stored with two decimal places; floating-point types are avoided for money.
+- Deposits and withdrawals must be positive, and a wallet cannot be withdrawn below zero.
+- Transactions expose `SUCCESS` and `FAILED` statuses; failed operations carry a reason when recorded.
+- A wallet cannot transfer money to itself. Transactions also require an active wallet and matching currencies.
+- Transfer processing updates both wallets and records the successful transaction as one transactional operation.
 
-- Tạo ví với mã khách hàng và đơn vị tiền tệ
-- Nạp tiền và rút tiền
-- Chuyển tiền giữa hai ví
-- Kiểm tra số dư và lịch sử giao dịch
-- Hỗ trợ trạng thái ví: `ACTIVE`, `FROZEN`, `CLOSED`
-- Hỗ trợ trạng thái giao dịch: `SUCCESS`, `FAILED`
-- Trừ/chặn số dư trước khi hoàn tất chuyển tiền
-- Hoàn tác ví nguồn nếu ví đích không thể nhận tiền
-- Lưu giao dịch thất bại kèm lý do
-- Từ chối số tiền âm hoặc bằng 0
-- Từ chối giao dịch khi ví không tồn tại, bị khóa hoặc ví nguồn/ví đích khác đơn vị tiền tệ
+## 2. Tech Stack & Layered Architecture
 
-## Cấu trúc thư mục
+- Java 17, Maven
+- Spring Boot 3.2.5, Spring MVC, Bean Validation
+- Spring Data JPA / Hibernate, MySQL 8
+- JUnit 5, Spring Boot Test, MockMvc
+- Docker and Docker Compose
 
 ```text
-src/
-├── main/java/com/company/wallet/
-│   ├── domain/          # Wallet, Money và các thực thể giao dịch
-│   ├── exception/       # Các ngoại lệ nghiệp vụ của wallet
-│   ├── repository/      # Interface và implementation lưu dữ liệu trong bộ nhớ
-│   ├── service/         # Xử lý logic nghiệp vụ WalletService
-│   └── Main.java        # Entry point của ứng dụng
-└── test/java/com/company/wallet/service/
-    └── WalletServiceTest.java
+HTTP Client
+    |
+    v
+REST API (Controller + validated DTOs)
+    |
+    v
+WalletService
+    |
+    v
+Domain (Wallet, Money, Transaction, business rules)
+    |
+    v
+Repository interfaces
+    |
+    v
+JPA adapters -> Spring Data JPA -> JPA entities
+                                  |
+                                  v
+                               MySQL
 ```
 
-## Yêu cầu
+The controller translates HTTP input into domain values and delegates operations to `WalletService`. Repository adapters map between domain objects and JPA entities.
 
-- JDK 21 trở lên
-- Apache Maven 3.x
+## 3. Database Schema
 
-Kiểm tra các công cụ đã cài đặt:
+The schema is configured for the `wallet_core` database. Hibernate is configured with `ddl-auto=update`; see `src/main/resources/db/schema.sql` for the SQL schema reference.
+
+| Table | Main columns | Constraints and purpose |
+|---|---|---|
+| `wallets` | `wallet_id`, `customer_id`, `balance`, `currency`, `status`, `created_at` | `wallet_id` is the primary key. `customer_id`, `balance`, `currency`, `status`, and `created_at` are required. `balance` uses `DECIMAL(19,2)` and the SQL reference includes a non-negative check. |
+| `transactions` | `transaction_id`, `source_wallet_id`, `destination_wallet_id`, `amount`, `currency`, `type`, `status`, `failure_reason`, `created_at` | `transaction_id` is the primary key. `amount`, `currency`, `type`, `status`, and `created_at` are required. The SQL reference includes a positive-amount check and foreign keys from wallet IDs to `wallets.wallet_id`. Source/destination IDs can be null for deposit/withdrawal transactions. |
+
+Enums are persisted as their string names. The JPA entities store wallet IDs as scalar values; the transaction entity does not use a `@ManyToOne` relationship.
+
+## 4. API Endpoints Reference
+
+Base URL: `http://localhost:8080`
+
+| Method | Endpoint | Request JSON | Success response / status |
+|---|---|---|---|
+| `POST` | `/api/wallets` | `{"customerId":"CUSTOMER-001","currency":"VND"}` | Wallet object; `201 Created` |
+| `GET` | `/api/wallets/{walletId}` | — | Wallet object with current balance; `200 OK` |
+| `POST` | `/api/wallets/{walletId}/deposit` | `{"amount":500000,"currency":"VND"}` | Transaction object; `200 OK` |
+| `POST` | `/api/wallets/{walletId}/withdraw` | `{"amount":50000,"currency":"VND"}` | Transaction object; `200 OK` |
+| `POST` | `/api/wallets/{walletId}/transfer` | `{"destinationWalletId":"<destination-wallet-id>","amount":20000,"currency":"VND"}` | Transaction object; `200 OK` |
+| `GET` | `/api/wallets/{walletId}/transactions` | — | Array of transaction objects; `200 OK` |
+
+Example wallet response:
+
+```json
+{
+  "walletId": "c07e4731-5d4b-4e20-b25b-973ea0a7c944",
+  "customerId": "CUSTOMER-001",
+  "balance": 500000.00,
+  "currency": "VND",
+  "status": "ACTIVE",
+  "createdAt": "2026-11-30T10:15:30"
+}
+```
+
+Example transaction response:
+
+```json
+{
+  "transactionId": "e1987593-3fb2-4822-b69e-b31a96d50910",
+  "sourceWalletId": null,
+  "destinationWalletId": "c07e4731-5d4b-4e20-b25b-973ea0a7c944",
+  "amount": 500000.00,
+  "currency": "VND",
+  "type": "DEPOSIT",
+  "status": "SUCCESS",
+  "failureReason": null,
+  "createdAt": "2026-11-30T10:16:00"
+}
+```
+
+Validation errors and business exceptions use an error body with `code`, `message`, and `timestamp`. Expected error statuses include `400 Bad Request` for invalid input or insufficient balance, `404 Not Found` for an unknown wallet, and `409 Conflict` for an inactive wallet.
+
+## 5. How to Run & Test
+
+### Local Maven + MySQL
+
+Requirements: JDK 17 and Maven 3.x. Start MySQL 8 (for example through XAMPP) and create the database:
+
+```sql
+CREATE DATABASE wallet_core;
+```
+
+The default local connection in `src/main/resources/application.properties` uses `localhost:3306`, user `root`, and an empty password. Adjust those properties if your local MySQL credentials differ.
 
 ```bash
-java -version
-mvn -version
+mvn spring-boot:run
 ```
 
-## Cài đặt và chạy
-
-Clone repository:
-
-```bash
-git clone https://github.com/dangtrungghieu/Backend-Wallet-Core.git
-cd Backend-Wallet-Core
-```
-
-Chạy ứng dụng:
-
-```bash
-mvn compile
-mvn exec:java -Dexec.mainClass="com.company.wallet.Main"
-```
-
-Lưu ý: `Main.java` hiện tại chưa chứa code khởi chạy cụ thể.
-
-## Kiểm thử
-
-Chạy toàn bộ test bằng Maven:
+Run all unit and integration tests:
 
 ```bash
 mvn test
 ```
 
-Bộ test hiện tại tập trung kiểm tra `WalletService`, bao gồm:
+The integration tests use the configured MySQL database, so MySQL must be available while running the test suite.
 
-- Tạo ví và khởi tạo số dư
-- Nạp/rút tiền hợp lệ và không hợp lệ
-- Chuyển tiền hợp lệ
-- Chuyển cho chính ví nguồn
-- Chuyển tiền vượt số dư
-- Ví bị khóa
-- Ví không tồn tại
-- Giao dịch khác đơn vị tiền tệ
-- Ghi nhận giao dịch thành công/thất bại
+### Docker Compose
 
-## Ví dụ sử dụng
+Docker Compose starts a MySQL 8 container and the API. MySQL is exposed on host port `3307` (container port `3306`), while the API is exposed on port `8080`. Compose waits for the database healthcheck before starting the API.
 
-```java
-WalletRepository walletRepository = new InMemoryWalletRepository();
-TransactionRepository transactionRepository = new InMemoryTransactionRepository();
-WalletService walletService = new WalletService(walletRepository, transactionRepository);
-
-Wallet source = walletService.createWallet("CUSTOMER001", "VND");
-Wallet destination = walletService.createWallet("CUSTOMER002", "VND");
-
-walletService.deposit(source.getWalletId(), new Money("100000", "VND"));
-walletService.transfer(
-    source.getWalletId(),
-    destination.getWalletId(),
-    new Money("20000", "VND")
-);
-
-Money balance = walletService.getBalance(source.getWalletId());
-List<Transaction> history = walletService.getTransactionHistory(source.getWalletId());
+```bash
+docker compose config
+docker compose up --build
 ```
 
-> Constructor `Money` trong dự án yêu cầu `BigDecimal` hoặc `double`, thay vì `String`. Ví dụ minh họa có thể thay bằng `new Money(new BigDecimal("100000"), "VND")`.
+The Compose environment configures the app with:
 
-## Kiến trúc
+- `SPRING_DATASOURCE_URL=jdbc:mysql://wallet-mysql:3306/wallet_core?useSSL=false&serverTimezone=Asia/Ho_Chi_Minh&allowPublicKeyRetrieval=true`
+- `SPRING_DATASOURCE_USERNAME=root`
+- `SPRING_DATASOURCE_PASSWORD=root`
 
-- `domain`: chứa dữ liệu và quy tắc nghiệp vụ cốt lõi.
-- `repository`: cung cấp abstraction cho thao tác lưu trữ ví và giao dịch.
-- `service`: điều phối nghiệp vụ, kiểm tra điều kiện và ghi lịch sử giao dịch.
-- `exception`: mô tả các lỗi nghiệp vụ có ý nghĩa.
+MySQL data is persisted in the `wallet-mysql-data` volume. Stop the services with `Ctrl+C`; remove the containers while keeping the volume with:
 
-Repository hiện được triển khai bằng bộ nhớ; dự án chưa cấu hình cơ sở dữ liệu hoặc REST API.
+```bash
+docker compose down
+```
 
-## Đóng góp
+## 6. Key Engineering Decisions
 
-1. Fork repository
-2. Tạo nhánh mới: `git checkout -b feature/ten-tinh-nang`
-3. Commit thay đổi: `git commit -m "feat: mô tả thay đổi"`
-4. Push nhánh: `git push origin feature/ten-tinh-nang`
-5. Tạo Pull Request
-
-## Giấy phép
-
-Repository hiện chưa khai báo license.
+- **Domain separated from JPA entities:** `Wallet` and `Transaction` represent business concepts, while persistence entities map database columns. Adapters perform the conversion, keeping persistence annotations out of the domain model.
+- **Constructor injection:** Dependencies such as `WalletService` and repository adapters are explicit, final constructor-provided dependencies, improving testability and making wiring clear.
+- **`@Transactional` on transfers:** The transfer operation updates two wallet records and saves a transaction; a transaction boundary is used so those database changes succeed or roll back together. Integration tests also use `@Transactional` so their database changes roll back after each test. Because failed transfer exceptions are rethrown, a failed-attempt record written inside that transfer transaction may also be rolled back.

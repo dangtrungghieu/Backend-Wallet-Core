@@ -10,12 +10,15 @@ import com.company.wallet.exception.WalletInactiveException;
 import com.company.wallet.exception.WalletNotFoundException;
 import com.company.wallet.repository.TransactionRepository;
 import com.company.wallet.repository.WalletRepository;
+import jakarta.transaction.Transactional;
+import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
+@Service
 public class WalletService {
     private final WalletRepository walletRepository;
     private final TransactionRepository transactionRepository;
@@ -38,6 +41,11 @@ public class WalletService {
     private Wallet getWalletOrThrow(String walletId) {
         return walletRepository.findById(walletId).orElseThrow(() -> new WalletNotFoundException("Không tìm thấy ví: " + walletId));
     }
+
+    public Wallet getWallet(String walletId) {
+        return getWalletOrThrow(walletId);
+    }
+
     public Money getBalance(String walletId){
         Wallet wallet = getWalletOrThrow(walletId);
         return wallet.getBalance();
@@ -82,6 +90,7 @@ public class WalletService {
         }
     }
 
+    @Transactional
     public synchronized Transaction transfer(String sourceWalletId, String destinationWalletId, Money amount) {
         Wallet sourceWallet = null;
         Wallet destinationWallet = null;
@@ -162,4 +171,3 @@ public class WalletService {
         return transactionRepository.findByWalletId(walletId);
     }
 }
-

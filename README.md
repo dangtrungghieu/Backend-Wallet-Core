@@ -1,151 +1,143 @@
 # Wallet Core
 
-A REST API for managing digital wallets and transfers, built with Java 17 and Spring Boot. The project demonstrates a layered backend design, domain-focused business rules, persistence through Spring Data JPA, and automated unit and integration tests.
+A digital wallet REST API built with Java 17 and Spring Boot 3.2.5. It demonstrates a layered design, rich domain rules, transactional persistence, failure auditing, and database locking for concurrent wallet operations.
 
-## 1. Project Overview & Key Business Rules
-
-The API supports wallet creation, balance lookup, deposits, withdrawals, transfers, and transaction history.
-
-- Monetary values use `BigDecimal` and are stored with two decimal places; floating-point types are avoided for money.
-- Deposits and withdrawals must be positive, and a wallet cannot be withdrawn below zero.
-- Transactions expose `SUCCESS` and `FAILED` statuses; failed operations carry a reason when recorded.
-- A wallet cannot transfer money to itself. Transactions also require an active wallet and matching currencies.
-- Transfer processing updates both wallets and records the successful transaction as one transactional operation.
-
-## 2. Tech Stack & Layered Architecture
-
-- Java 17, Maven
-- Spring Boot 3.2.5, Spring MVC, Bean Validation
-- Spring Data JPA / Hibernate, MySQL 8
-- JUnit 5, Spring Boot Test, MockMvc
-- Docker and Docker Compose
+## System Architecture & Layered Design
 
 ```text
 HTTP Client
     |
     v
-REST API (Controller + validated DTOs)
+REST API (WalletController, DTO validation, exception mapping)
     |
     v
-WalletService
+Application Service (WalletService, WalletOperationService)
     |
     v
-Domain (Wallet, Money, Transaction, business rules)
+Rich Domain (Wallet, Money, Transaction)
     |
     v
-Repository interfaces
+Persistence Adapter (domain <-> JPA entity mapping)
     |
     v
-JPA adapters -> Spring Data JPA -> JPA entities
-                                  |
-                                  v
-                               MySQL
+Spring Data JPA
+    |
+    v
+MySQL 8
 ```
 
-The controller translates HTTP input into domain values and delegates operations to `WalletService`. Repository adapters map between domain objects and JPA entities.
+- **Failure audit:** `TransactionAuditService.recordFailedTransaction(...)` writes failed withdrawal/transfer records with `Propagation.REQUIRES_NEW`. It runs through a separate Spring bean, so the audit can commit independently after the business operation rolls back.
+- **Concurrency control:** withdrawals and transfers load wallet rows with `PESSIMISTIC_WRITE` (`SELECT ... FOR UPDATE`). Transfers acquire both wallet locks in ascending wallet-ID order to reduce deadlock risk when transfers cross.
+- **Business invariants:** money uses `BigDecimal`; domain rules reject non-positive amounts, overdrafts, inactive wallets, currency mismatches, and self-transfers.
 
-## 3. Database Schema
+## Database ERD
 
-The schema is configured for the `wallet_core` database. Hibernate is configured with `ddl-auto=update`; see `src/main/resources/db/schema.sql` for the SQL schema reference.
+Hibernate uses `ddl-auto=update` to create the mapped tables and add mapped columns such as `transactions.failure_reason` when the application starts. The SQL reference is `src/main/resources/db/schema.sql`.
 
-| Table | Main columns | Constraints and purpose |
-|---|---|---|
-| `wallets` | `wallet_id`, `customer_id`, `balance`, `currency`, `status`, `created_at` | `wallet_id` is the primary key. `customer_id`, `balance`, `currency`, `status`, and `created_at` are required. `balance` uses `DECIMAL(19,2)` and the SQL reference includes a non-negative check. |
-| `transactions` | `transaction_id`, `source_wallet_id`, `destination_wallet_id`, `amount`, `currency`, `type`, `status`, `failure_reason`, `created_at` | `transaction_id` is the primary key. `amount`, `currency`, `type`, `status`, and `created_at` are required. The SQL reference includes a positive-amount check and foreign keys from wallet IDs to `wallets.wallet_id`. Source/destination IDs can be null for deposit/withdrawal transactions. |
+```mermaid
+erDiagram
+    WALLETS {
+        VARCHAR wallet_id PK "VARCHAR(36), NOT NULL"
+        VARCHAR customer_id "VARCHAR(50), NOT NULL"
+        DECIMAL balance "DECIMAL(19,2), NOT NULL"
+        VARCHAR currency "VARCHAR(10), NOT NULL"
+        VARCHAR status "VARCHAR(20), NOT NULL"
+        TIMESTAMP created_at "NOT NULL"
+    }
 
-Enums are persisted as their string names. The JPA entities store wallet IDs as scalar values; the transaction entity does not use a `@ManyToOne` relationship.
+    TRANSACTIONS {
+        VARCHAR transaction_id PK "VARCHAR(36), NOT NULL"
+        VARCHAR source_wallet_id FK "VARCHAR(36), NULL"
+        VARCHAR destination_wallet_id FK "VARCHAR(36), NULL"
+        DECIMAL amount "DECIMAL(19,2), NOT NULL"
+        VARCHAR currency "VARCHAR(10), NOT NULL"
+        VARCHAR type "VARCHAR(20), NOT NULL"
+        VARCHAR status "VARCHAR(20), NOT NULL"
+        VARCHAR failure_reason "VARCHAR(1024), NULL"
+        TIMESTAMP created_at "NOT NULL"
+    }
 
-## 4. API Endpoints Reference
-
-Base URL: `http://localhost:8080`
-
-| Method | Endpoint | Request JSON | Success response / status |
-|---|---|---|---|
-| `POST` | `/api/wallets` | `{"customerId":"CUSTOMER-001","currency":"VND"}` | Wallet object; `201 Created` |
-| `GET` | `/api/wallets/{walletId}` | — | Wallet object with current balance; `200 OK` |
-| `POST` | `/api/wallets/{walletId}/deposit` | `{"amount":500000,"currency":"VND"}` | Transaction object; `200 OK` |
-| `POST` | `/api/wallets/{walletId}/withdraw` | `{"amount":50000,"currency":"VND"}` | Transaction object; `200 OK` |
-| `POST` | `/api/wallets/{walletId}/transfer` | `{"destinationWalletId":"<destination-wallet-id>","amount":20000,"currency":"VND"}` | Transaction object; `200 OK` |
-| `GET` | `/api/wallets/{walletId}/transactions` | — | Array of transaction objects; `200 OK` |
-
-Example wallet response:
-
-```json
-{
-  "walletId": "c07e4731-5d4b-4e20-b25b-973ea0a7c944",
-  "customerId": "CUSTOMER-001",
-  "balance": 500000.00,
-  "currency": "VND",
-  "status": "ACTIVE",
-  "createdAt": "2026-11-30T10:15:30"
-}
+    WALLETS o|--o{ TRANSACTIONS : source_wallet
+    WALLETS o|--o{ TRANSACTIONS : destination_wallet
 ```
 
-Example transaction response:
+`wallets.wallet_id` is the primary key. `transactions.transaction_id` is the primary key; its source and destination IDs are nullable foreign keys to `wallets.wallet_id`. Enum values are stored as strings. `failure_reason` contains the reason for a failed operation when available.
 
-```json
-{
-  "transactionId": "e1987593-3fb2-4822-b69e-b31a96d50910",
-  "sourceWalletId": null,
-  "destinationWalletId": "c07e4731-5d4b-4e20-b25b-973ea0a7c944",
-  "amount": 500000.00,
-  "currency": "VND",
-  "type": "DEPOSIT",
-  "status": "SUCCESS",
-  "failureReason": null,
-  "createdAt": "2026-11-30T10:16:00"
-}
+## API Documentation
+
+Base URL: `http://localhost:8080`. All request bodies use JSON. IDs and timestamps below are illustrative.
+
+| Method | URI | Request JSON | Response JSON | HTTP status |
+|---|---|---|---|---|
+| `POST` | `/api/wallets` | `{"customerId":"CUSTOMER-001","currency":"VND"}` | `{"walletId":"wallet-uuid","customerId":"CUSTOMER-001","balance":0.00,"currency":"VND","status":"ACTIVE","createdAt":"2026-12-01T10:00:00"}` | `201`; `400` invalid input |
+| `GET` | `/api/wallets/{walletId}` | — | `{"walletId":"wallet-uuid","customerId":"CUSTOMER-001","balance":500000.00,"currency":"VND","status":"ACTIVE","createdAt":"2026-12-01T10:00:00"}` | `200`; `404` unknown wallet |
+| `POST` | `/api/wallets/{walletId}/deposit` | `{"amount":500000,"currency":"VND"}` | `{"transactionId":"transaction-uuid","sourceWalletId":null,"destinationWalletId":"wallet-uuid","amount":500000.00,"currency":"VND","type":"DEPOSIT","status":"SUCCESS","failureReason":null,"createdAt":"2026-12-01T10:05:00"}` | `200`; `400`, `404`, `409` |
+| `POST` | `/api/wallets/{walletId}/withdraw` | `{"amount":50000,"currency":"VND"}` | `{"transactionId":"transaction-uuid","sourceWalletId":"wallet-uuid","destinationWalletId":null,"amount":50000.00,"currency":"VND","type":"WITHDRAW","status":"SUCCESS","failureReason":null,"createdAt":"2026-12-01T10:06:00"}` | `200`; `400`, `404`, `409` |
+| `POST` | `/api/wallets/{walletId}/transfer` | `{"destinationWalletId":"destination-uuid","amount":20000,"currency":"VND"}` | `{"transactionId":"transaction-uuid","sourceWalletId":"wallet-uuid","destinationWalletId":"destination-uuid","amount":20000.00,"currency":"VND","type":"TRANSFER","status":"SUCCESS","failureReason":null,"createdAt":"2026-12-01T10:07:00"}` | `200`; `400`, `404`, `409` |
+| `GET` | `/api/wallets/{walletId}/transactions` | — | `[{"transactionId":"transaction-uuid","sourceWalletId":null,"destinationWalletId":"wallet-uuid","amount":500000.00,"currency":"VND","type":"DEPOSIT","status":"SUCCESS","failureReason":null,"createdAt":"2026-12-01T10:05:00"}]` | `200`; `404` unknown wallet |
+
+Error responses have the shape `{"code":"...","message":"...","timestamp":"2026-12-01T10:08:00"}`. `400 Bad Request` covers validation and business-rule failures; `404 Not Found` means the requested wallet does not exist; `409 Conflict` is returned for an inactive wallet.
+
+## Quick Start
+
+### Option 1: Docker Compose
+
+Requirements: Git and Docker with the Compose plugin. The Compose defaults work without a pre-created database or tables: MySQL initializes `wallet_core`, and Hibernate creates/updates the mapped schema when the API starts.
+
+```bash
+git clone https://github.com/dangtrungghieu/Backend-Wallet-Core.git
+cd Backend-Wallet-Core
+docker compose up -d --build
 ```
 
-Validation errors and business exceptions use an error body with `code`, `message`, and `timestamp`. Expected error statuses include `400 Bad Request` for invalid input or insufficient balance, `404 Not Found` for an unknown wallet, and `409 Conflict` for an inactive wallet.
+The API is available at `http://localhost:8080`; MySQL is available on host port `3307`. Compose waits for the MySQL health check, and the API container uses `restart: on-failure`. Follow startup with `docker compose logs -f wallet-app`, and stop containers with `docker compose down`. The named volume `wallet-mysql-data` preserves database data.
 
-## 5. How to Run & Test
+To customize Compose settings, copy `.env.example` to `.env` and edit the values before starting:
 
-### Local Maven + MySQL
+```bash
+cp .env.example .env
+```
 
-Requirements: JDK 17 and Maven 3.x. Start MySQL 8 (for example through XAMPP) and create the database:
+The checked-in defaults are for local development only; set a strong password outside a local/demo environment.
+
+### Option 2: Local Maven + MySQL
+
+Requirements: JDK 17, Maven 3.x, and MySQL 8. Start MySQL locally and create the database once:
 
 ```sql
 CREATE DATABASE wallet_core;
 ```
 
-The default local connection in `src/main/resources/application.properties` uses `localhost:3306`, user `root`, and an empty password. Adjust those properties if your local MySQL credentials differ.
+The defaults in `src/main/resources/application.properties` connect to `localhost:3306` as `root` with an empty password. Set `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and `SPRING_DATASOURCE_PASSWORD` to override them, then run:
 
 ```bash
 mvn spring-boot:run
 ```
 
-Run all unit and integration tests:
+Run the complete unit and integration test suite with:
 
 ```bash
 mvn test
 ```
 
-The integration tests use the configured MySQL database, so MySQL must be available while running the test suite.
+The integration tests use the configured MySQL database and clean up their test records; make sure that database is running before invoking the full suite.
 
-### Docker Compose
+## Project Structure
 
-Docker Compose starts a MySQL 8 container and the API. MySQL is exposed on host port `3307` (container port `3306`), while the API is exposed on port `8080`. Compose waits for the database healthcheck before starting the API.
-
-```bash
-docker compose config
-docker compose up --build
+```text
+src/
+├── main/
+│   ├── java/com/company/wallet/
+│   │   ├── api/                 # Controllers, DTOs, exception handler
+│   │   ├── domain/              # Money, Wallet, Transaction and enums
+│   │   ├── infrastructure/
+│   │   │   └── persistence/     # JPA entities and repository adapters
+│   │   ├── repository/          # Repository ports and in-memory adapters
+│   │   └── service/             # Application and transactional services
+│   └── resources/
+│       ├── application.properties
+│       └── db/schema.sql
+└── test/java/com/company/wallet/
+    ├── api/controller/          # REST integration tests
+    └── service/                 # Service and concurrency tests
 ```
-
-The Compose environment configures the app with:
-
-- `SPRING_DATASOURCE_URL=jdbc:mysql://wallet-mysql:3306/wallet_core?useSSL=false&serverTimezone=Asia/Ho_Chi_Minh&allowPublicKeyRetrieval=true`
-- `SPRING_DATASOURCE_USERNAME=root`
-- `SPRING_DATASOURCE_PASSWORD=root`
-
-MySQL data is persisted in the `wallet-mysql-data` volume. Stop the services with `Ctrl+C`; remove the containers while keeping the volume with:
-
-```bash
-docker compose down
-```
-
-## 6. Key Engineering Decisions
-
-- **Domain separated from JPA entities:** `Wallet` and `Transaction` represent business concepts, while persistence entities map database columns. Adapters perform the conversion, keeping persistence annotations out of the domain model.
-- **Constructor injection:** Dependencies such as `WalletService` and repository adapters are explicit, final constructor-provided dependencies, improving testability and making wiring clear.
-- **`@Transactional` on transfers:** The transfer operation updates two wallet records and saves a transaction; a transaction boundary is used so those database changes succeed or roll back together. Integration tests also use `@Transactional` so their database changes roll back after each test. Because failed transfer exceptions are rethrown, a failed-attempt record written inside that transfer transaction may also be rolled back.

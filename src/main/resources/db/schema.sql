@@ -15,7 +15,7 @@ CREATE TABLE transactions(
     currency              VARCHAR(10)    NOT NULL,
     type                  VARCHAR(20)    NOT NULL,
     status                VARCHAR(20)    NOT NULL,
-    failure_reason        VARCHAR(1024),
+    failure_reason        VARCHAR(1024) NULL,
     created_at            TIMESTAMP      NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_transactions_source_wallet
         FOREIGN KEY (source_wallet_id) REFERENCES wallets (wallet_id),

@@ -4,7 +4,6 @@ import com.company.wallet.domain.Wallet;
 
 import java.util.Objects;
 import java.util.Optional;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class InMemoryWalletRepository implements WalletRepository{
@@ -17,6 +16,10 @@ public class InMemoryWalletRepository implements WalletRepository{
     @Override
     public Optional<Wallet> findById(String walletId){
         return Optional.ofNullable(wallets.get(walletId));
+    }
+    @Override
+    public Optional<Wallet> findByIdForUpdate(String walletId) {
+        return findById(walletId);
     }
     @Override
     public boolean existsById(String walletId){

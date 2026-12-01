@@ -30,6 +30,12 @@ public class JpaWalletRepositoryAdapter implements WalletRepository {
     }
 
     @Override
+    public Optional<Wallet> findByIdForUpdate(String walletId) {
+        return springDataWalletRepository.findByIdForUpdate(walletId)
+                .map(WalletEntity::toDomain);
+    }
+
+    @Override
     public boolean existsById(String walletId) {
         return springDataWalletRepository.existsById(walletId);
     }

@@ -3,14 +3,14 @@ package com.company.wallet.service;
 import com.company.wallet.domain.Money;
 import com.company.wallet.domain.Transaction;
 import com.company.wallet.domain.TransactionStatus;
+import com.company.wallet.domain.TransactionType;
 import com.company.wallet.domain.Wallet;
 import com.company.wallet.exception.InvalidAmountException;
-import com.company.wallet.exception.SelfTransferException;
+import com.company.wallet.exception.WalletException;
 import com.company.wallet.exception.WalletInactiveException;
 import com.company.wallet.exception.WalletNotFoundException;
 import com.company.wallet.repository.TransactionRepository;
 import com.company.wallet.repository.WalletRepository;
-import jakarta.transaction.Transactional;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -22,9 +22,19 @@ import java.util.UUID;
 public class WalletService {
     private final WalletRepository walletRepository;
     private final TransactionRepository transactionRepository;
-    public WalletService(WalletRepository walletRepository, TransactionRepository transactionRepository) {
+    private final TransactionAuditService transactionAuditService;
+    private final WalletOperationService walletOperationService;
+
+    public WalletService(
+            WalletRepository walletRepository,
+            TransactionRepository transactionRepository,
+            TransactionAuditService transactionAuditService,
+            WalletOperationService walletOperationService
+    ) {
         this.walletRepository = Objects.requireNonNull(walletRepository);
         this.transactionRepository = Objects.requireNonNull(transactionRepository);
+        this.transactionAuditService = Objects.requireNonNull(transactionAuditService);
+        this.walletOperationService = Objects.requireNonNull(walletOperationService);
     }
     public synchronized Wallet createWallet(String customerId, String currency){
         if (customerId == null || customerId.isBlank()) {
@@ -67,73 +77,52 @@ public class WalletService {
         return transaction;
     }
 
-    public synchronized Transaction withdraw(String walletId, Money amount) {
-        Wallet wallet;
-        try {
-            wallet = getWalletOrThrow(walletId);
-            validateActive(wallet);
-            validateAmount(amount);
-            wallet.withdraw(amount);
-        } catch (RuntimeException ex) {
-            saveFailedWithdraw(walletId, amount, ex);
-            throw ex;
-        }
-        walletRepository.save(wallet);
-        Transaction transaction = Transaction.forWithdraw(walletId, amount, TransactionStatus.SUCCESS, null);
-        transactionRepository.save(transaction);
-        return transaction;
-    }
-
     private void validateActive(Wallet wallet) {
         if (!wallet.getStatus().canTransact()) {
             throw new WalletInactiveException("Ví không ở trạng thái hoạt động!");
         }
     }
 
-    @Transactional
-    public synchronized Transaction transfer(String sourceWalletId, String destinationWalletId, Money amount) {
-        Wallet sourceWallet = null;
-        Wallet destinationWallet = null;
-        boolean sourceDebited = false;
-        try {
-            if (sourceWalletId != null && sourceWalletId.equals(destinationWalletId)) {
-                throw new SelfTransferException("Không thể chuyển tiền cho chính mình!");
-            }
-            sourceWallet = getWalletOrThrow(sourceWalletId);
-            destinationWallet = getWalletOrThrow(destinationWalletId);
-            validateActive(sourceWallet);
-            validateActive(destinationWallet);
-            validateAmount(amount);
-            sourceWallet.withdraw(amount);
-            sourceDebited = true;
-            try {
-                destinationWallet.deposit(amount);
-            } catch (RuntimeException ex) {
-                sourceWallet.deposit(amount);
-                sourceDebited = false;
-                throw ex;
-            }
-        } catch (RuntimeException ex) {
-            if (sourceDebited) {
-                try {
-                    sourceWallet.deposit(amount);
-                } catch (RuntimeException rollbackException) {
-                    ex.addSuppressed(rollbackException);
-                }
-            }
-            saveFailedTransfer(sourceWalletId, destinationWalletId, amount, ex);
-            throw ex;
-        }
-        walletRepository.save(sourceWallet);
-        walletRepository.save(destinationWallet);
-        Transaction transaction = Transaction.forTransfer(sourceWalletId, destinationWalletId, amount, TransactionStatus.SUCCESS, null);
-        transactionRepository.save(transaction);
-        return transaction;
-    }
-
     private void validateAmount(Money amount) {
         if (amount == null || amount.getAmount().compareTo(BigDecimal.ZERO) <= 0) {
             throw new InvalidAmountException("Số tiền giao dịch phải lớn hơn 0!");
+        }
+    }
+
+    public Transaction withdraw(String walletId, Money amount) {
+        try {
+            return walletOperationService.withdraw(walletId, amount);
+        } catch (RuntimeException ex) {
+            if (isBusinessRuleFailure(ex) && isValidWalletId(walletId) && amount != null) {
+                transactionAuditService.recordFailedTransaction(
+                        TransactionType.WITHDRAW,
+                        walletId,
+                        null,
+                        amount,
+                        getFailureReason(ex)
+                );
+            }
+            throw ex;
+        }
+    }
+
+    public Transaction transfer(String sourceWalletId, String destinationWalletId, Money amount) {
+        try {
+            return walletOperationService.transfer(sourceWalletId, destinationWalletId, amount);
+        } catch (RuntimeException ex) {
+            if (isBusinessRuleFailure(ex)
+                    && isValidWalletId(sourceWalletId)
+                    && isValidWalletId(destinationWalletId)
+                    && amount != null) {
+                transactionAuditService.recordFailedTransaction(
+                        TransactionType.TRANSFER,
+                        sourceWalletId,
+                        destinationWalletId,
+                        amount,
+                        getFailureReason(ex)
+                );
+            }
+            throw ex;
         }
     }
 
@@ -145,25 +134,15 @@ public class WalletService {
         return ex.getMessage() != null && !ex.getMessage().isBlank() ? ex.getMessage() : ex.getClass().getSimpleName();
     }
 
+    private boolean isBusinessRuleFailure(RuntimeException exception) {
+        return exception instanceof WalletException || exception instanceof IllegalArgumentException;
+    }
+
     private void saveFailedDeposit(String walletId, Money amount, RuntimeException ex) {
         if (!isValidWalletId(walletId) || amount == null) {
             return;
         }
         transactionRepository.save(Transaction.forDeposit(walletId, amount, TransactionStatus.FAILED, getFailureReason(ex)));
-    }
-
-    private void saveFailedWithdraw(String walletId, Money amount, RuntimeException ex) {
-        if (!isValidWalletId(walletId) || amount == null) {
-            return;
-        }
-        transactionRepository.save(Transaction.forWithdraw(walletId, amount, TransactionStatus.FAILED, getFailureReason(ex)));
-    }
-
-    private void saveFailedTransfer(String sourceWalletId, String destinationWalletId, Money amount, RuntimeException ex) {
-        if (!isValidWalletId(sourceWalletId)  || !isValidWalletId(destinationWalletId) || amount == null) {
-            return;
-        }
-        transactionRepository.save(Transaction.forTransfer(sourceWalletId, destinationWalletId, amount, TransactionStatus.FAILED, getFailureReason(ex)));
     }
 
     public List<Transaction> getTransactionHistory(String walletId) {

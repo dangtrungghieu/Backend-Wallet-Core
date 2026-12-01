@@ -22,6 +22,7 @@ public class WalletServiceTest {
     private static final String USD = Currency.getInstance("USD").toString();
     private WalletRepository walletRepository;
     private TransactionRepository transactionRepository;
+    private TransactionAuditService transactionAuditService;
     private WalletService walletService;
     private Wallet sourceWallet;
     private Wallet destinationWallet;
@@ -29,7 +30,14 @@ public class WalletServiceTest {
     void setUp() {
         walletRepository = new InMemoryWalletRepository();
         transactionRepository = new InMemoryTransactionRepository();
-        walletService = new WalletService(walletRepository, transactionRepository);
+        transactionAuditService = new TransactionAuditService(transactionRepository, walletRepository);
+        WalletOperationService walletOperationService = new WalletOperationService(walletRepository, transactionRepository);
+        walletService = new WalletService(
+                walletRepository,
+                transactionRepository,
+                transactionAuditService,
+                walletOperationService
+        );
         sourceWallet = walletService.createWallet("CUSTOMER001", VND);
         destinationWallet = walletService.createWallet("CUSTOMER002", VND);
     }

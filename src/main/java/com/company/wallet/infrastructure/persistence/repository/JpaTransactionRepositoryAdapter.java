@@ -4,6 +4,8 @@ import com.company.wallet.domain.Transaction;
 import com.company.wallet.infrastructure.persistence.entity.TransactionEntity;
 import com.company.wallet.repository.TransactionRepository;
 import org.springframework.context.annotation.Primary;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -33,11 +35,9 @@ public class JpaTransactionRepositoryAdapter implements TransactionRepository {
     }
 
     @Override
-    public List<Transaction> findByWalletId(String walletId) {
+    public Page<Transaction> findByWalletId(String walletId, Pageable pageable) {
         return springDataTransactionRepository
-                .findBySourceWalletIdOrDestinationWalletIdOrderByCreatedAtDesc(walletId, walletId)
-                .stream()
-                .map(TransactionEntity::toDomain)
-                .toList();
+                .findBySourceWalletIdOrDestinationWalletId(walletId, walletId, pageable)
+                .map(TransactionEntity::toDomain);
     }
 }

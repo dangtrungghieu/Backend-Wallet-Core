@@ -28,6 +28,22 @@ public class WalletOperationService {
     }
 
     @Transactional
+    public Transaction deposit(String walletId, Money amount) {
+        Wallet wallet = findWalletForUpdate(walletId);
+        wallet.deposit(amount);
+        walletRepository.save(wallet);
+
+        Transaction transaction = Transaction.forDeposit(
+                walletId,
+                amount,
+                TransactionStatus.SUCCESS,
+                null
+        );
+        transactionRepository.save(transaction);
+        return transaction;
+    }
+
+    @Transactional
     public Transaction withdraw(String walletId, Money amount) {
         Wallet wallet = findWalletForUpdate(walletId);
         wallet.withdraw(amount);

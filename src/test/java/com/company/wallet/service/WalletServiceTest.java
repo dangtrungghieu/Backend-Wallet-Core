@@ -9,6 +9,7 @@ import com.company.wallet.repository.WalletRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.PageRequest;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -56,7 +57,7 @@ public class WalletServiceTest {
     void depositWallet_shouldIncreaseBalanceAndSaveSuccessfullyTransaction() {
         walletService.deposit(sourceWallet.getWalletId(), money("100000",VND));
         assertMoneyEquals("100000", walletService.getBalance(sourceWallet.getWalletId()));
-        List<Transaction> transactions = walletService.getTransactionHistory(sourceWallet.getWalletId());
+        List<Transaction> transactions = history(sourceWallet.getWalletId());
         assertEquals(1, transactions.size());
         assertEquals(TransactionType.DEPOSIT, transactions.get(0).getType());
         assertEquals(TransactionStatus.SUCCESS, transactions.get(0).getStatus());
@@ -67,7 +68,7 @@ public class WalletServiceTest {
     @DisplayName("03. Nạp tiền âm")
     void deposit_shouldRejectNegativeAmount() {
         RuntimeException exception = assertThrows(RuntimeException.class, () -> {
-            Money negativeAmount = new Money(-10000, VND);
+            Money negativeAmount = new Money(new BigDecimal("-10000"), VND);
             walletService.deposit(sourceWallet.getWalletId(), negativeAmount);
         });
         assertTrue(exception instanceof IllegalArgumentException || exception instanceof InvalidAmountException, "Phải từ chối số tiền âm");
@@ -79,7 +80,7 @@ public class WalletServiceTest {
     @DisplayName("04. Nạp tiền bằng 0")
     void deposit_ShouldRejectZeroAmountAndSaveFailedTransaction() {
         RuntimeException exception = assertThrows(RuntimeException.class, () -> {
-            Money zeroAmount = new Money(0, VND);
+            Money zeroAmount = new Money(new BigDecimal("0"), VND);
             walletService.deposit(sourceWallet.getWalletId(), zeroAmount);
         });
         assertTrue(exception instanceof InvalidAmountException,"Phải từ chối số tiền ầm");
@@ -94,7 +95,7 @@ public class WalletServiceTest {
         walletService.deposit(sourceWallet.getWalletId(), money("100000",VND));
         walletService.withdraw(sourceWallet.getWalletId(), money("50000",VND));
         assertMoneyEquals("50000", walletService.getBalance(sourceWallet.getWalletId()));
-        List<Transaction> transactions = walletService.getTransactionHistory(sourceWallet.getWalletId());
+        List<Transaction> transactions = history(sourceWallet.getWalletId());
         Transaction withdrawal = transactions.get(transactions.size() - 1);
         assertEquals(TransactionType.WITHDRAW, withdrawal.getType());
         assertEquals(TransactionStatus.SUCCESS, withdrawal.getStatus());
@@ -140,8 +141,8 @@ public class WalletServiceTest {
         walletService.transfer(sourceWallet.getWalletId(), destinationWallet.getWalletId(), money("20000",VND));
         assertMoneyEquals("80000", walletService.getBalance(sourceWallet.getWalletId()));
         assertMoneyEquals("20000", walletService.getBalance(destinationWallet.getWalletId()));
-        Transaction sourceWalletHistoryLast = last(walletService.getTransactionHistory(sourceWallet.getWalletId()));
-        Transaction destWalletHistoryLast = last(walletService.getTransactionHistory(destinationWallet.getWalletId()));
+        Transaction sourceWalletHistoryLast = last(history(sourceWallet.getWalletId()));
+        Transaction destWalletHistoryLast = last(history(destinationWallet.getWalletId()));
         assertEquals(TransactionType.TRANSFER, sourceWalletHistoryLast.getType());
         assertEquals(TransactionStatus.SUCCESS, sourceWalletHistoryLast.getStatus());
         assertEquals(sourceWalletHistoryLast.getTransactionId(), destWalletHistoryLast.getTransactionId());
@@ -208,6 +209,7 @@ public class WalletServiceTest {
                 () -> walletService.deposit(sourceWallet.getWalletId(), money("10000", VND))
         );
         assertMoneyEquals("0", walletService.getBalance(sourceWallet.getWalletId()));
+        assertLatestTransactionFailed(sourceWallet.getWalletId(), TransactionType.DEPOSIT);
     }
     //14b. Rút tiền vào ví đang bị khóa
     @Test
@@ -235,6 +237,11 @@ public class WalletServiceTest {
     private static Money money(String amount, String currency) {
         return new Money(new BigDecimal(amount).setScale(2,RoundingMode.HALF_UP), currency);
     }
+
+    private List<Transaction> history(String walletId) {
+        return walletService.getTransactionHistory(walletId, PageRequest.of(0, 100)).getContent();
+    }
+
     private static void assertMoneyEquals(String expected, Money actual) {
         assertEquals(0, new BigDecimal(expected).compareTo(actual.getAmount()), "Số tiền thực tế không đúng");
     }
@@ -243,7 +250,7 @@ public class WalletServiceTest {
         return transactions.get(transactions.size() - 1);
     }
     private void assertLatestTransactionFailed(String walletId, TransactionType expectedType) {
-        Transaction transaction = last(walletService.getTransactionHistory(walletId));
+        Transaction transaction = last(history(walletId));
         assertEquals(expectedType, transaction.getType());
         assertEquals(TransactionStatus.FAILED, transaction.getStatus());
         assertNotNull(transaction.getFailureReason());

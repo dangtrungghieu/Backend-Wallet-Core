@@ -2,6 +2,7 @@ package com.company.wallet.domain;
 
 import com.company.wallet.exception.WalletNotFoundException;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.Objects;
 import java.util.UUID;
@@ -38,17 +39,46 @@ public final class Transaction {
             String failureReason,
             LocalDateTime createdAt
     ) {
-        this.transactionId = Objects.requireNonNull(transactionId);
-        this.sourceWalletId = sourceWalletId;
-        this.destinationWalletId = destinationWalletId;
+        if (transactionId == null || transactionId.isBlank()) {
+            throw new IllegalArgumentException("Transaction ID must not be blank");
+        }
+        this.transactionId = transactionId.trim();
         this.amount = Objects.requireNonNull(amount,"Số tiền không được NULL!");
         this.type = Objects.requireNonNull(transactionType);
         this.status = Objects.requireNonNull(status);
+        if (status == TransactionStatus.SUCCESS && amount.getAmount().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Successful transaction amount must be positive");
+        }
+        this.sourceWalletId = normalizeWalletId(sourceWalletId, "Source wallet ID");
+        this.destinationWalletId = normalizeWalletId(destinationWalletId, "Destination wallet ID");
+        if (status == TransactionStatus.SUCCESS) {
+            validateSuccessfulTransactionWallets();
+        }
         if (this.status == TransactionStatus.FAILED && (failureReason == null || failureReason.isBlank())) {
             throw new IllegalArgumentException("Thiếu lý do thất bại!");
         }
         this.failureReason = status == TransactionStatus.SUCCESS ? null : failureReason;
         this.createdAt = Objects.requireNonNull(createdAt);
+    }
+
+    private static String normalizeWalletId(String walletId, String fieldName) {
+        if (walletId != null && walletId.isBlank()) {
+            throw new IllegalArgumentException(fieldName + " must not be blank");
+        }
+        return walletId == null ? null : walletId.trim();
+    }
+
+    private void validateSuccessfulTransactionWallets() {
+        boolean hasSource = sourceWalletId != null;
+        boolean hasDestination = destinationWalletId != null;
+        boolean validWallets = switch (type) {
+            case DEPOSIT -> !hasSource && hasDestination;
+            case WITHDRAW -> hasSource && !hasDestination;
+            case TRANSFER -> hasSource && hasDestination;
+        };
+        if (!validWallets) {
+            throw new IllegalArgumentException("Successful transaction wallet references do not match its type");
+        }
     }
 
     public static Transaction restore(

@@ -43,11 +43,17 @@ public class Wallet {
             WalletStatus status,
             LocalDateTime createdAt
     ) {
-        this.walletId = Objects.requireNonNull(walletId);
-        this.customerId = Objects.requireNonNull(customerId);
-        this.balance = Objects.requireNonNull(balance);
-        this.status = Objects.requireNonNull(status);
-        this.createdAt = Objects.requireNonNull(createdAt);
+        if (walletId == null || walletId.isBlank()) {
+            throw new IllegalArgumentException("Wallet ID không được để trống!");
+        }
+        if (customerId == null || customerId.isBlank()) {
+            throw new IllegalArgumentException("Customer ID không được để trống!");
+        }
+        this.walletId = walletId.trim();
+        this.customerId = customerId.trim();
+        this.balance = Objects.requireNonNull(balance, "Wallet balance must not be null");
+        this.status = Objects.requireNonNull(status, "Wallet status must not be null");
+        this.createdAt = Objects.requireNonNull(createdAt, "Wallet creation time must not be null");
     }
 
     public static Wallet restore(

@@ -2,6 +2,7 @@ package com.company.wallet.service;
 
 import com.company.wallet.domain.Money;
 import com.company.wallet.exception.InsufficientBalanceException;
+import com.company.wallet.domain.TransactionType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -93,6 +94,29 @@ class WalletConcurrencyIntegrationTest {
     }
 
     @Test
+    @DisplayName("Concurrent deposits and withdrawals preserve balance without lost updates")
+    void concurrentDepositsAndWithdrawals_preserveExpectedBalance() throws Exception {
+        String walletId = createWallet("DEPOSIT-WITHDRAW");
+        walletService.deposit(walletId, new Money(new BigDecimal("500000"), VND));
+        BigDecimal operationAmount = new BigDecimal("100000");
+
+        List<Boolean> results = executeTogether(index -> () -> {
+            Money amount = new Money(operationAmount, VND);
+            if (index < THREAD_COUNT / 2) {
+                walletService.deposit(walletId, amount);
+            } else {
+                walletService.withdraw(walletId, amount);
+            }
+            return true;
+        });
+
+        assertEquals(THREAD_COUNT, results.size());
+        assertMoneyEquals("500000", walletService.getBalance(walletId).getAmount());
+        assertEquals(6, countTransactions(walletId, TransactionType.DEPOSIT, "SUCCESS"));
+        assertEquals(5, countTransactions(walletId, TransactionType.WITHDRAW, "SUCCESS"));
+    }
+
+    @Test
     @DisplayName("Cross transfers lock wallets consistently and preserve total balance")
     void concurrentCrossTransfers_completeWithoutDeadlockAndPreserveTotalBalance() throws Exception {
         String walletA = createWallet("CROSS-A");
@@ -161,6 +185,21 @@ class WalletConcurrencyIntegrationTest {
                 "SELECT COUNT(*) FROM transactions WHERE source_wallet_id = ? AND type = 'WITHDRAW' AND status = ?",
                 Integer.class,
                 walletId,
+                status
+        );
+    }
+
+    private int countTransactions(String walletId, TransactionType type, String status) {
+        return jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*) FROM transactions
+                WHERE (source_wallet_id = ? OR destination_wallet_id = ?)
+                  AND type = ? AND status = ?
+                """,
+                Integer.class,
+                walletId,
+                walletId,
+                type.name(),
                 status
         );
     }

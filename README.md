@@ -26,13 +26,13 @@ Spring Data JPA
 MySQL 8
 ```
 
-- **Failure audit:** `TransactionAuditService.recordFailedTransaction(...)` writes failed withdrawal/transfer records with `Propagation.REQUIRES_NEW`. It runs through a separate Spring bean, so the audit can commit independently after the business operation rolls back.
-- **Concurrency control:** withdrawals and transfers load wallet rows with `PESSIMISTIC_WRITE` (`SELECT ... FOR UPDATE`). Transfers acquire both wallet locks in ascending wallet-ID order to reduce deadlock risk when transfers cross.
+- **Failure audit:** `TransactionAuditService.recordFailedTransaction(...)` writes failed deposit/withdrawal/transfer records with `Propagation.REQUIRES_NEW`. It runs through a separate Spring bean, so the audit can commit independently after the business operation rolls back.
+- **Concurrency control:** deposits, withdrawals, and transfers load wallet rows with `PESSIMISTIC_WRITE` (`SELECT ... FOR UPDATE`). Transfers acquire both wallet locks in ascending wallet-ID order to reduce deadlock risk when transfers cross.
 - **Business invariants:** money uses `BigDecimal`; domain rules reject non-positive amounts, overdrafts, inactive wallets, currency mismatches, and self-transfers.
 
 ## Database ERD
 
-Hibernate uses `ddl-auto=update` to create the mapped tables and add mapped columns such as `transactions.failure_reason` when the application starts. The SQL reference is `src/main/resources/db/schema.sql`.
+`src/main/resources/db/schema.sql` is the schema source of truth. Spring SQL initialization runs its idempotent `CREATE TABLE IF NOT EXISTS` statements before Hibernate validates the mappings (`spring.jpa.hibernate.ddl-auto=validate`). The schema includes a non-negative wallet balance check, requires positive amounts for successful transactions (failed audit rows may retain a zero amount), and defines both transaction-to-wallet foreign keys.
 
 ```mermaid
 erDiagram
@@ -61,7 +61,7 @@ erDiagram
     WALLETS o|--o{ TRANSACTIONS : destination_wallet
 ```
 
-`wallets.wallet_id` is the primary key. `transactions.transaction_id` is the primary key; its source and destination IDs are nullable foreign keys to `wallets.wallet_id`. Enum values are stored as strings. `failure_reason` contains the reason for a failed operation when available.
+`wallets.wallet_id` is the primary key. `transactions.transaction_id` is the primary key; its source and destination IDs are nullable foreign keys to `wallets.wallet_id`. Enum values are stored as `VARCHAR` strings; the JPA mappings explicitly select the VARCHAR JDBC type so Hibernate validation matches the SQL schema on MySQL. `failure_reason` contains the reason for a failed operation when available.
 
 ## API Documentation
 
@@ -74,7 +74,9 @@ Base URL: `http://localhost:8080`. All request bodies use JSON. IDs and timestam
 | `POST` | `/api/wallets/{walletId}/deposit` | `{"amount":500000,"currency":"VND"}` | `{"transactionId":"transaction-uuid","sourceWalletId":null,"destinationWalletId":"wallet-uuid","amount":500000.00,"currency":"VND","type":"DEPOSIT","status":"SUCCESS","failureReason":null,"createdAt":"2026-12-01T10:05:00"}` | `200`; `400`, `404`, `409` |
 | `POST` | `/api/wallets/{walletId}/withdraw` | `{"amount":50000,"currency":"VND"}` | `{"transactionId":"transaction-uuid","sourceWalletId":"wallet-uuid","destinationWalletId":null,"amount":50000.00,"currency":"VND","type":"WITHDRAW","status":"SUCCESS","failureReason":null,"createdAt":"2026-12-01T10:06:00"}` | `200`; `400`, `404`, `409` |
 | `POST` | `/api/wallets/{walletId}/transfer` | `{"destinationWalletId":"destination-uuid","amount":20000,"currency":"VND"}` | `{"transactionId":"transaction-uuid","sourceWalletId":"wallet-uuid","destinationWalletId":"destination-uuid","amount":20000.00,"currency":"VND","type":"TRANSFER","status":"SUCCESS","failureReason":null,"createdAt":"2026-12-01T10:07:00"}` | `200`; `400`, `404`, `409` |
-| `GET` | `/api/wallets/{walletId}/transactions` | — | `[{"transactionId":"transaction-uuid","sourceWalletId":null,"destinationWalletId":"wallet-uuid","amount":500000.00,"currency":"VND","type":"DEPOSIT","status":"SUCCESS","failureReason":null,"createdAt":"2026-12-01T10:05:00"}]` | `200`; `404` unknown wallet |
+| `GET` | `/api/wallets/{walletId}/transactions?page=0&size=20&sort=createdAt,desc` | — | `{"content":[{"transactionId":"transaction-uuid","sourceWalletId":null,"destinationWalletId":"wallet-uuid","amount":500000.00,"currency":"VND","type":"DEPOSIT","status":"SUCCESS","failureReason":null,"createdAt":"2026-12-01T10:05:00"}],"pageable":{"pageNumber":0,"pageSize":20},"totalElements":1,"totalPages":1,"last":true}` | `200`; `404` unknown wallet |
+
+Transaction history is returned as a Spring Data `Page`; `page` is zero-based, `size` defaults to 20, and `sort` accepts a property and direction such as `createdAt,desc`. The default ordering is newest first.
 
 Error responses have the shape `{"code":"...","message":"...","timestamp":"2026-12-01T10:08:00"}`. `400 Bad Request` covers validation and business-rule failures; `404 Not Found` means the requested wallet does not exist; `409 Conflict` is returned for an inactive wallet.
 
@@ -108,7 +110,7 @@ Requirements: JDK 17, Maven 3.x, and MySQL 8. Start MySQL locally and create the
 CREATE DATABASE wallet_core;
 ```
 
-The defaults in `src/main/resources/application.properties` connect to `localhost:3306` as `root` with an empty password. Set `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and `SPRING_DATASOURCE_PASSWORD` to override them, then run:
+The defaults in `src/main/resources/application.properties` connect to `localhost:3306` as `root` with an empty password. On startup, `schema.sql` creates the tables and Hibernate validates entity mappings. Set `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and `SPRING_DATASOURCE_PASSWORD` to override the connection, then run:
 
 ```bash
 mvn spring-boot:run
@@ -121,6 +123,8 @@ mvn test
 ```
 
 The integration tests use the configured MySQL database and clean up their test records; make sure that database is running before invoking the full suite.
+
+The test suite currently contains **31 tests**, including API pagination, domain rehydration validation, concurrent withdrawals, cross-transfers, and concurrent deposits versus withdrawals.
 
 ## Project Structure
 

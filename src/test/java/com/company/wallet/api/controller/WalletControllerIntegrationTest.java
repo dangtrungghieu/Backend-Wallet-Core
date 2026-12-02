@@ -197,6 +197,31 @@ class WalletControllerIntegrationTest {
                 .andExpect(status().isBadRequest());
     }
 
+    @Test
+    @DisplayName("Transaction history supports pagination")
+    void getTransactionHistory_returnsRequestedPage() throws Exception {
+        String walletId = createWallet("CUSTOMER-PAGED-HISTORY").get("walletId").asText();
+        for (int i = 0; i < 3; i++) {
+            mockMvc.perform(post("/api/wallets/{walletId}/deposit", walletId)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(toJson(new AmountRequest(new BigDecimal("1000"), VND))))
+                    .andExpect(status().isOk());
+        }
+
+        JsonNode page = readJson(mockMvc.perform(get("/api/wallets/{walletId}/transactions", walletId)
+                        .param("page", "0")
+                        .param("size", "2")
+                        .param("sort", "createdAt,desc"))
+                .andExpect(status().isOk())
+                .andReturn());
+
+        assertEquals(2, page.get("content").size());
+        assertEquals(0, page.get("number").asInt());
+        assertEquals(2, page.get("size").asInt());
+        assertEquals(3, page.get("totalElements").asInt());
+        assertEquals(2, page.get("totalPages").asInt());
+    }
+
     private JsonNode createWallet(String customerId) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/wallets")
                         .contentType(MediaType.APPLICATION_JSON)

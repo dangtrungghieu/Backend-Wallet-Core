@@ -9,9 +9,6 @@ public final class Money {
     private final String currency;
     private static final RoundingMode roundingMode = RoundingMode.HALF_UP;
 
-    public Money(double amount, String currency) {
-        this(BigDecimal.valueOf(amount), currency);
-    }
 
     public BigDecimal getAmount() {
         return amount;
